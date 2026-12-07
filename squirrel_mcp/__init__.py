@@ -5,7 +5,7 @@ clients, running locally with no mail content leaving your machine. Contacts and
 calendar are reserved namespaces for later.
 """
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 __author__ = "Pantalytics B.V."
 __license__ = "Elastic-2.0"
 

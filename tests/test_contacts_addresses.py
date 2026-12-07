@@ -74,6 +74,15 @@ class FakeCardDav:
         self.deletes: List[Dict[str, str]] = []
 
     def __call__(self, request: httpx.Request) -> httpx.Response:
+        if request.method == "PROPFIND":  # the book has to be one the server lists
+            body = """<?xml version="1.0"?>
+<d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response>
+  <d:href>/addressbooks/rutger/default/</d:href>
+  <d:propstat><d:prop>
+    <d:resourcetype><d:collection/><card:addressbook/></d:resourcetype>
+  </d:prop><d:status>HTTP/1.1 200 OK</d:status></d:propstat>
+</d:response></d:multistatus>"""
+            return httpx.Response(207, content=body)
         if request.method == "REPORT":
             body = f"""<?xml version="1.0"?>
 <d:multistatus xmlns:d="DAV:" xmlns:card="urn:ietf:params:xml:ns:carddav"><d:response>

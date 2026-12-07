@@ -9,13 +9,16 @@ The configured ``carddav_url`` is a starting point, not a path: ``_discover``
 walks RFC 6764's current-user-principal → addressbook-home-set hops, so the bare
 host name a provider publishes, a discovery root and the home collection itself
 all lead to the same books.
+
+The login is the mailbox password, so a tool's ``addressbook`` must be one the
+server listed (``_book_url``) and the auth only goes to trusted origins (``dav_auth``).
 """
 
 from __future__ import annotations
 
 import uuid
 import xml.etree.ElementTree as ET
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Set, Tuple
 from urllib.parse import urljoin, urlparse
 
 import httpx
@@ -32,6 +35,7 @@ from ..protocol import (
     ProviderError,
     ProviderNotFoundError,
 )
+from .dav_auth import Origin, OriginBoundAuth, origin_of
 
 logger = get_logger(__name__)
 
@@ -69,7 +73,10 @@ class SoverinContactsProvider:
         self._base = config.carddav_url.rstrip("/")
         self._origin = f"{urlparse(self._base).scheme}://{urlparse(self._base).netloc}"
         self._books_url: Optional[str] = None  # filled by discovery on connect
-        self._auth = (config.login_username, config.mail_password)
+        self._books: Dict[str, str] = {}  # id without trailing "/" -> id, as listed
+        # Login goes only here: the configured origin plus what discovery names.
+        self._trusted: Set[Origin] = {origin_of(self._base)}
+        self._auth = OriginBoundAuth(config.login_username, config.mail_password, self._trusted)
         self._verify = config.tls_verify
         self._client: Optional[httpx.Client] = None
 
@@ -110,12 +117,13 @@ class SoverinContactsProvider:
             )
             if not principal:
                 continue
+            principal_url = self._learn(self._abs(principal, start))
             home = self._prop_href(
-                self._probe(self._abs(principal), _PROPFIND_HOME),
+                self._probe(principal_url, _PROPFIND_HOME),
                 "card:addressbook-home-set",
             )
             if home:
-                return self._abs(home)
+                return self._learn(self._abs(home, principal_url))
 
         # Servers that answer neither property: the pre-discovery convention
         # first, then the URL as given -- which is already right whenever the
@@ -178,8 +186,29 @@ class SoverinContactsProvider:
             self._client.close()
             self._client = None
 
-    def _abs(self, href: str) -> str:
-        return href if href.startswith("http") else urljoin(self._origin, href)
+    def _abs(self, href: str, base: Optional[str] = None) -> str:
+        """Resolve an href the way WebDAV does: against the URL it came from."""
+        return urljoin(base or self._origin + "/", href)
+
+    def _learn(self, url: str) -> str:
+        """Trust the origin of a URL a trusted server handed us during discovery.
+
+        Never a downgrade: an https account does not start sending its login
+        in the clear because a response said http.
+        """
+        if not (url.startswith("http://") and self._base.startswith("https://")):
+            self._trusted.add(origin_of(url))
+        return url
+
+    def _book_url(self, addressbook: str) -> str:
+        """The book's URL if the server listed it, else refuse (cf. ``_calendar_by_id``)."""
+        self.authenticate()
+        ref = self._abs(addressbook, self._books_url).rstrip("/")
+        if ref not in self._books:
+            self.list_addressbooks()
+        if ref not in self._books:
+            raise ProviderNotFoundError(f"Address book not found: {addressbook}")
+        return self._books[ref]
 
     def _propfind(self, url: str, depth: int) -> ET.Element:
         self.authenticate()
@@ -221,7 +250,7 @@ class SoverinContactsProvider:
             data = resp.findtext(".//card:address-data", default="", namespaces=NS)
             etag = (resp.findtext(".//d:getetag", default="", namespaces=NS) or "").strip()
             if href and data and href.lower().endswith(".vcf"):
-                out.append((href, data, etag))
+                out.append((self._abs(href, book_url), data, etag))
         return out
 
     # ---- reads ----------------------------------------------------------- #
@@ -234,7 +263,9 @@ class SoverinContactsProvider:
                 continue
             href = resp.findtext("d:href", default="", namespaces=NS)
             name = resp.findtext(".//d:displayname", default="", namespaces=NS)
-            books.append(AddressBookInfo(id=self._abs(href), name=name or "(unnamed)"))
+            book_id = self._abs(href, self._books_url)
+            books.append(AddressBookInfo(id=book_id, name=name or "(unnamed)"))
+        self._books = {b.id.rstrip("/"): b.id for b in books}  # all a tool may name
         return books
 
     def search_contacts(
@@ -245,7 +276,7 @@ class SoverinContactsProvider:
         limit: int = 50,
         offset: int = 0,
     ) -> Tuple[List[ContactSummary], int]:
-        cards = self._report_cards(self._abs(addressbook))
+        cards = self._report_cards(self._book_url(addressbook))
         summaries = []
         for _href, text, _etag in cards:
             try:
@@ -300,8 +331,7 @@ class SoverinContactsProvider:
         if addresses:
             self._write_addresses(card, addresses)
 
-        href = urljoin(self._abs(addressbook).rstrip("/") + "/", f"{uid}.vcf")
-        self.authenticate()
+        href = urljoin(self._book_url(addressbook).rstrip("/") + "/", f"{uid}.vcf")
         r = self._client.put(
             href,
             content=card.serialize(),
@@ -347,7 +377,7 @@ class SoverinContactsProvider:
             self._write_addresses(card, addresses)
         self.authenticate()
         r = self._client.put(
-            self._abs(href),
+            href,
             content=card.serialize(),
             headers={"Content-Type": "text/vcard; charset=utf-8", **self._if_match(etag)},
         )
@@ -362,7 +392,7 @@ class SoverinContactsProvider:
     def delete_contact(self, addressbook: str, uid: str) -> None:
         href, _, etag = self._find_card(addressbook, uid)
         self.authenticate()
-        r = self._client.delete(self._abs(href), headers=self._if_match(etag))
+        r = self._client.delete(href, headers=self._if_match(etag))
         if r.status_code == 412:
             raise ProviderError(
                 f"Contact {uid} changed on the server since it was read; read it again and retry"
@@ -372,7 +402,7 @@ class SoverinContactsProvider:
 
     # ---- helpers --------------------------------------------------------- #
     def _find_card(self, addressbook: str, uid: str) -> Tuple[str, str, str]:
-        for href, text, etag in self._report_cards(self._abs(addressbook)):
+        for href, text, etag in self._report_cards(self._book_url(addressbook)):
             try:
                 card = vobject.readOne(text)
             except Exception:  # noqa: BLE001

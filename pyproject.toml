@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "squirrel-mcp"
-version = "0.1.0"
+version = "0.1.1"
 description = "Squirrel -- a local, sovereign personal-information hub as an MCP server. Own your mail, contacts and calendar; expose them to Claude and other AI tools without your data leaving your machine."
 readme = "README.md"
 requires-python = ">=3.10"

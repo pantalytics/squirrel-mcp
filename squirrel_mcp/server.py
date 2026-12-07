@@ -32,7 +32,7 @@ from .tools import register_calendar_tools, register_contacts_tools, register_to
 logger = get_logger(__name__)
 
 # Must match __version__ in __init__.py and version in pyproject.toml.
-SERVER_VERSION = "0.1.0"
+SERVER_VERSION = "0.1.1"
 GIT_COMMIT = os.environ.get("GIT_COMMIT", "unknown")
 
 
