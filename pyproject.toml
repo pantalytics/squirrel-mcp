@@ -88,12 +88,14 @@ exclude = ["venv/", ".venv/", "build/", "dist/"]
 possibly-unresolved-reference = "warn"
 invalid-argument-type = "ignore"
 invalid-parameter-default = "error"
-invalid-return-type = "warn"
+invalid-explicit-return = "warn"
 invalid-assignment = "warn"
-unresolved-attribute = "ignore"
+missing-attribute = "ignore"
+# ty 1.2 split attributes on unions out of the rule above; same policy.
+missing-union-attribute = "ignore"
 # caldav / vobject ship no type information, so their members resolve to `object`.
 invalid-type-form = "ignore"
-call-non-callable = "ignore"
+not-callable = "ignore"
 
 [tool.ruff]
 line-length = 100
